@@ -45,6 +45,7 @@ class _StubState:
         self.auth_to_game_id = {}
         self.game_to_auth_id = {}
         self.logs = []
+        self.rejected = set()
     def log(self, *a, **k): pass
     def register_account(self, **k): pass
     def update_status(self, *a, **k): pass
@@ -95,6 +96,8 @@ EXP_REFRESH_INTERVAL    = 30.0
 EXP_REFRESH_AFTER_MATCH_DELAY = 4.0
 MAX_CONSECUTIVE_PARSE_FAILURES = 5
 NON_MATCH_RECONNECT_DELAY      = 1.5
+REJECT_WINDOW_S = float(os.environ.get("REJECT_WINDOW_S", "5"))  # drop this soon after open = rejection
+REJECT_CAP      = int(os.environ.get("REJECT_CAP", "8"))         # consecutive rejections before giving up
 
 #  Only Battle Royale
 BR_MODE_ID             = 1
@@ -3306,6 +3309,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     account_level=2, max_reconnects=10, group_id=None):
     ts = _get_team_state(group_id)
     reconnects = 0
+    _rej = {"t": 0.0, "n": 0}  # time the socket opened / consecutive drops shortly after opening
     if not addrs or ":" not in str(addrs):
         addrs = "202.81.106.94:39699"
     ip, port = addrs.split(":")
@@ -3656,6 +3660,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
 
                 rip = await resolve_host_cloudflare(ip)
                 reader, writer = await asyncio.open_connection(rip, int(port))
+                _rej["t"] = time.monotonic()
                 _writer_ref["w"] = writer
                 raw_sock = writer.get_extra_info('socket')
                 if raw_sock: optimize_tcp_socket(raw_sock)
@@ -3975,6 +3980,23 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     print_warning(f"🔌 [RECONNECT] {uid_str}: {err_s}")
                     try: bot_state.update_status(uid_str, "RECONNECTING", 0, error=err_s or type(e).__name__)
                     except Exception: pass
+                # Reconnect cap: a socket that the server closes within REJECT_WINDOW_S of opening
+                # counts as a rejection. After REJECT_CAP in a row, stop retrying and say so.
+                if _rej["t"] and (time.monotonic() - _rej["t"]) < REJECT_WINDOW_S:
+                    _rej["n"] += 1
+                else:
+                    _rej["n"] = 0
+                _rej["t"] = 0.0
+                if _rej["n"] >= REJECT_CAP:
+                    msg = (f"Rejected by server: {_rej['n']} connections closed within "
+                           f"{REJECT_WINDOW_S:.0f}s of opening (last: {err_s or type(e).__name__}). "
+                           f"Stopped retrying; press START MATCH to try again.")
+                    print_error(f"⛔ [REJECTED] {uid_str}: {msg}")
+                    try: bot_state.update_status(uid_str, "REJECTED", 0, error=msg)
+                    except Exception: pass
+                    try: bot_state.rejected.add(uid_str)
+                    except Exception: pass
+                    return
                 play_matches[:] = [m for m in play_matches if not m.done()]
                 if writer:
                     try: writer.close(); await writer.wait_closed()
@@ -4405,6 +4427,9 @@ async def account_loop_guest(uid, password, region_override=None, clan_override=
                     auth_uid=str(uid),
                 )
             await run_account_worker(ad, uid, group_id=group_id)
+            if str(uid) in getattr(bot_state, "rejected", ()):
+                print_error(f"[REJECTED] {uid}: worker stopped (use START MATCH to retry)")
+                break
             print_warning(f"Session end {uid}, reconnect 3s")
             await asyncio.sleep(3)
         except asyncio.CancelledError:

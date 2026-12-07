@@ -77,12 +77,13 @@ REGION_LANG = {"ME":"ar","IND":"hi","ID":"id","VN":"vi","TH":"th","BD":"bn",
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 20333
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-ACCOUNTS_FILE = os.path.join(CURRENT_DIR, "accounts.json")
-TOKEN_CACHE_FILE = os.path.join(CURRENT_DIR, "token_cache.json")
-DEVICES_FILE = os.path.join(CURRENT_DIR, "devices.json")
-CLAN_STATE_FILE = os.path.join(CURRENT_DIR, "clan_state.json")
-GLORY_FILE = os.path.join(CURRENT_DIR, "glory.json")
-TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
+from data_dir import DATA_DIR
+ACCOUNTS_FILE = os.path.join(DATA_DIR, "accounts.json")
+TOKEN_CACHE_FILE = os.path.join(DATA_DIR, "token_cache.json")
+DEVICES_FILE = os.path.join(DATA_DIR, "devices.json")
+CLAN_STATE_FILE = os.path.join(DATA_DIR, "clan_state.json")
+GLORY_FILE = os.path.join(DATA_DIR, "glory.json")
+TEAMS_DIR = os.path.join(DATA_DIR, "teams")
 TOKEN_CACHE_TTL = 1200
 
 START_MATCH_INTERVAL    = 2.2
@@ -144,7 +145,7 @@ TEAM_SIZE               = 4          # total squad (bots + captain)
 TEAM_BOTS               = 4          #  menu se set: normal=4, captain-mode=3
 USER_GAME_UID           = ""         #  menu se set (option 1)
 CLAN_ID                 = ""         #  menu se clan UID
-CLAN_STATE_FILE         = "clan_state.json"
+CLAN_STATE_FILE         = os.path.join(DATA_DIR, "clan_state.json")
 AUTO_JOIN_CLAN          = False
 TEAM_PEER_WAIT_TIMEOUT  = 15.0
 TEAM_CREATE_WAIT        = 0.8

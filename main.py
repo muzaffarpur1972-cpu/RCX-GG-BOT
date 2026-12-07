@@ -260,6 +260,7 @@ class BotState:
         self.accounts: Dict[str, dict] = {}
         self.account_credentials: Dict[str, dict] = {}
         self.account_workers: Dict[str, asyncio.Task] = {}
+        self.rejected: set = set()
         self.auth_to_game_id: Dict[str, str] = {}
         self.game_to_auth_id: Dict[str, str] = {}
         self.writers: Dict[str, list] = {}
@@ -2501,6 +2502,9 @@ async def api_stats(request):
 
 
 async def api_state(request):
+    s = _current_user(request)
+    if not s or not s.get("is_admin"):
+        return aiohttp.web.json_response({"ok": False, "error": "Unauthorized"}, status=401 if not s else 403)
     data = {
         "creating": bot_state.creating,
         "create_meta": bot_state.create_meta,
@@ -3344,6 +3348,8 @@ def _status_bucket(st: str, paused: bool) -> str:
         return "paused"
     if "IN_MATCH" in st:
         return "in_match"
+    if "REJECTED" in st:
+        return "rejected"
     if "RECONNECTING" in st:
         return "reconnecting"
     if "IN_TEAM" in st:
@@ -3373,7 +3379,7 @@ def _team_bot_view(team: dict) -> list:
             "bucket": _status_bucket(st, paused),
             "active_matches": int(live.get("active_matches", 0) or 0),
             "matches_played": int(live.get("matches_played", live.get("matches", 0)) or 0),
-            "error": live.get("last_error") if st in ("RECONNECTING", "ERROR", "CONNECTING") else None,
+            "error": live.get("last_error") if st in ("RECONNECTING", "ERROR", "CONNECTING", "REJECTED") else None,
         })
     return out
 
@@ -3381,11 +3387,32 @@ def _team_bot_view(team: dict) -> list:
 def _live_counts(bots: list) -> dict:
     c = {"total": len(bots), "online": 0, "in_lobby": 0, "in_match": 0,
          "connecting": 0, "paused": 0, "offline": 0,
-         "reconnecting": 0, "forming_squad": 0}
+         "reconnecting": 0, "forming_squad": 0, "rejected": 0}
     for b in bots:
         c[b["bucket"]] += 1
     c["online"] = c["in_lobby"] + c["in_match"] + c["forming_squad"]
     return c
+
+
+def _squad_progress(bots: list, size: int = 4) -> list:
+    """Display-only: group a guild's bots into squads of `size` and describe their progress."""
+    squads = []
+    for i in range(0, len(bots), size):
+        grp = bots[i:i + size]
+        c = _live_counts(grp)
+        if c["rejected"]:
+            stage = f"Blocked: {c['rejected']} bot(s) rejected by server"
+        elif c["in_match"]:
+            stage = f"In match ({c['in_match']}/{len(grp)} bots)"
+        elif len(grp) < size:
+            stage = f"Needs {size} bots (has {len(grp)})"
+        elif c["online"] == size:
+            stage = "All 4 online"
+        else:
+            stage = f"Waiting for bots ({c['online']}/{size} online)"
+        squads.append({"index": i // size + 1, "size": len(grp), "target": size,
+                       "online": c["online"], "in_match": c["in_match"], "stage": stage})
+    return squads
 
 
 def _user_can_control(session: dict, clan_id: str) -> bool:
@@ -3414,6 +3441,7 @@ def _start_team_workers(team: dict) -> Tuple[int, int]:
             resumed += 1
         w = bot_state.account_workers.get(uid)
         if w is None or w.done():
+            bot_state.rejected.discard(uid)
             if acc_id not in bot_state.accounts:
                 bot_state.register_account(
                     uid=acc_id, nickname=str(a.get("nickname") or f"rcx_{uid[-4:]}"),
@@ -3456,6 +3484,7 @@ async def api_live(request):
             g["bots"].extend(_team_bot_view(t))
         for g in by_clan.values():
             g["counts"] = _live_counts(g["bots"])
+            g["squads"] = _squad_progress(g["bots"])
             data["guilds"].append(g)
     return aiohttp.web.json_response(data)
 

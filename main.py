@@ -354,7 +354,7 @@ class BotState:
             if auth_s in self.paused:
                 self.paused.add(uid)
         prev_status = existing.get("status")
-        cur_status = prev_status if prev_status in ("PAUSED", "IN_MATCH", "SEARCHING", "IN_TEAM") else "ONLINE"
+        cur_status = prev_status if prev_status in ("PAUSED", "IN_MATCH", "SEARCHING", "IN_TEAM", "RECONNECTING") else "CONNECTING"
         self.accounts[uid] = {
             "uid": uid,
             "account_id": uid,
@@ -379,9 +379,14 @@ class BotState:
             "updated_at": time.time(),
         }
 
-    def update_status(self, uid, status, matches=0):
+    def update_status(self, uid, status, matches=0, error=None):
         key = self._resolve_uid(uid)
         if key in self.accounts:
+            if error:
+                self.accounts[key]["last_error"] = str(error)[:200]
+                self.accounts[key]["last_error_at"] = time.time()
+            elif status in ("ONLINE", "IN_TEAM", "SEARCHING", "IN_MATCH"):
+                self.accounts[key].pop("last_error", None)
             self.accounts[key]["status"] = status
             self.accounts[key]["active_matches"] = matches
             self.accounts[key]["is_paused"] = (status == "PAUSED")
@@ -3339,7 +3344,11 @@ def _status_bucket(st: str, paused: bool) -> str:
         return "paused"
     if "IN_MATCH" in st:
         return "in_match"
-    if any(k in st for k in ("ONLINE", "SEARCHING", "IN_TEAM", "JOINING")):
+    if "RECONNECTING" in st:
+        return "reconnecting"
+    if "IN_TEAM" in st:
+        return "forming_squad"
+    if any(k in st for k in ("ONLINE", "SEARCHING", "JOINING")):
         return "in_lobby"
     if "CONNECTING" in st:
         return "connecting"
@@ -3364,16 +3373,18 @@ def _team_bot_view(team: dict) -> list:
             "bucket": _status_bucket(st, paused),
             "active_matches": int(live.get("active_matches", 0) or 0),
             "matches_played": int(live.get("matches_played", live.get("matches", 0)) or 0),
+            "error": live.get("last_error") if st in ("RECONNECTING", "ERROR", "CONNECTING") else None,
         })
     return out
 
 
 def _live_counts(bots: list) -> dict:
     c = {"total": len(bots), "online": 0, "in_lobby": 0, "in_match": 0,
-         "connecting": 0, "paused": 0, "offline": 0}
+         "connecting": 0, "paused": 0, "offline": 0,
+         "reconnecting": 0, "forming_squad": 0}
     for b in bots:
         c[b["bucket"]] += 1
-    c["online"] = c["in_lobby"] + c["in_match"]
+    c["online"] = c["in_lobby"] + c["in_match"] + c["forming_squad"]
     return c
 
 

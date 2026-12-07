@@ -3973,6 +3973,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 is_clean_restart = ("restart" in err_s.lower() or "search timeout" in err_s.lower())
                 if not is_clean_restart:
                     print_warning(f"🔌 [RECONNECT] {uid_str}: {err_s}")
+                    try: bot_state.update_status(uid_str, "RECONNECTING", 0, error=err_s or type(e).__name__)
+                    except Exception: pass
                 play_matches[:] = [m for m in play_matches if not m.done()]
                 if writer:
                     try: writer.close(); await writer.wait_closed()

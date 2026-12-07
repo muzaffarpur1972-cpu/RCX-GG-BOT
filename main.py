@@ -3574,7 +3574,12 @@ def _mini_ask(p, d=""):
         v = input(f"  {N.EMERALD}┌─[{N.GOLD}RCX{N.EMERALD}]─▸{N.R} {p}").strip()
         return v if v else d
     except EOFError:
+        global _STDIN_EOF
+        _STDIN_EOF = True
         return d
+
+
+_STDIN_EOF = False
 
 
 def _mini_progress_bar(current, total, prefix="Progress", width=22):
@@ -4166,6 +4171,9 @@ def _mini_terminal_wizard():
 
     while True:
         ch = _mini_ask(f"{N.ICE}Select option{N.R} {N.VIOLET}(1 / 2 / 3){N.R} : ")
+        if _STDIN_EOF:
+            _mini_warn("stdin closed (no interactive terminal); aborting wizard.")
+            return None, set()
         if ch == "1":
             total = 4; break
         if ch == "2":
@@ -4349,7 +4357,13 @@ async def _start_web_server():
 
 async def main():
     await _start_web_server()
-    if "--autoload" in sys.argv:
+    headless = (
+        "--autoload" in sys.argv
+        or os.environ.get("HEADLESS", "").strip().lower() in ("1", "true", "yes")
+        or not sys.stdin or not sys.stdin.isatty()
+    )
+    if headless:
+        # No interactive menu: load saved accounts; bots are created from the web dashboard.
         _mini_banner()
         cnt = await _load_and_start_existing_bots()
         if cnt == 0:

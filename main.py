@@ -3332,6 +3332,160 @@ async def api_admin_history(request):
 
 
 # ==================== WEB APPLICATION INITIALIZATION ====================
+# ==================== LIVE CENTER / MATCH CONTROL ====================
+def _status_bucket(st: str, paused: bool) -> str:
+    st = str(st or "").upper()
+    if paused or st == "PAUSED":
+        return "paused"
+    if "IN_MATCH" in st:
+        return "in_match"
+    if any(k in st for k in ("ONLINE", "SEARCHING", "IN_TEAM", "JOINING")):
+        return "in_lobby"
+    if "CONNECTING" in st:
+        return "connecting"
+    return "offline"
+
+
+def _team_bot_view(team: dict) -> list:
+    out = []
+    for a in team.get("accounts", []):
+        auid = str(a.get("uid", ""))
+        gid = str(a.get("account_id", "") or auid)
+        live = bot_state.get_account(auid) or bot_state.get_account(gid)
+        st = str(live.get("status") or "OFFLINE").upper()
+        paused = bool(live.get("is_paused") or st == "PAUSED" or bot_state.is_paused(auid))
+        w = bot_state.account_workers.get(auid)
+        if w is None or w.done():
+            if not paused:
+                st = "OFFLINE" if not live else st
+        out.append({
+            "nickname": live.get("nickname") or a.get("nickname") or f"rcx_{auid[-4:]}",
+            "status": st,
+            "bucket": _status_bucket(st, paused),
+            "active_matches": int(live.get("active_matches", 0) or 0),
+            "matches_played": int(live.get("matches_played", live.get("matches", 0)) or 0),
+        })
+    return out
+
+
+def _live_counts(bots: list) -> dict:
+    c = {"total": len(bots), "online": 0, "in_lobby": 0, "in_match": 0,
+         "connecting": 0, "paused": 0, "offline": 0}
+    for b in bots:
+        c[b["bucket"]] += 1
+    c["online"] = c["in_lobby"] + c["in_match"]
+    return c
+
+
+def _user_can_control(session: dict, clan_id: str) -> bool:
+    if session.get("is_admin"):
+        return True
+    u = load_users().get(session.get("username"), {})
+    return any(str(g.get("clan_id") or g.get("guild_id")) == clan_id for g in u.get("guilds", []))
+
+
+def _start_team_workers(team: dict) -> Tuple[int, int]:
+    """Resume paused bots and (re)start missing workers. Returns (launched, resumed)."""
+    launched = resumed = 0
+    gid = str(team.get("group_id") or team.get("clan_id") or "default")
+    reg = team.get("region")
+    clan = team.get("clan_id")
+    for a in team.get("accounts", []):
+        uid = str(a.get("uid", "")).strip()
+        pwd = str(a.get("password", "")).strip()
+        acc_id = str(a.get("account_id", "") or uid)
+        if not uid or not pwd:
+            continue
+        if bot_state.is_paused(uid) or bot_state.is_paused(acc_id):
+            # Un-pause without claiming ONLINE: the worker sets the real status once connected.
+            bot_state.paused.difference_update({uid, acc_id, bot_state._resolve_uid(acc_id)})
+            bot_state.update_status(acc_id, "CONNECTING", 0)
+            resumed += 1
+        w = bot_state.account_workers.get(uid)
+        if w is None or w.done():
+            if acc_id not in bot_state.accounts:
+                bot_state.register_account(
+                    uid=acc_id, nickname=str(a.get("nickname") or f"rcx_{uid[-4:]}"),
+                    region=reg or "BD", level=2, exp=48, auth_uid=uid,
+                    group_id=gid, clan_id=str(clan or ""),
+                )
+            bot_state.update_status(acc_id, "CONNECTING", 0)
+            bot_state.account_workers[uid] = asyncio.create_task(br_engine.account_loop_guest(
+                uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
+            launched += 1
+    return launched, resumed
+
+
+def _stop_team(team: dict) -> int:
+    n = 0
+    for a in team.get("accounts", []):
+        uid = str(a.get("uid", "")).strip()
+        acc_id = str(a.get("account_id", "") or uid)
+        if uid:
+            bot_state.toggle_pause(acc_id, True)
+            bot_state.paused.add(uid)
+            n += 1
+    return n
+
+
+async def api_live(request):
+    """Live bot status. Public: totals only. Logged in: per-guild bot lists + controls."""
+    teams = load_all_team_files()
+    s = _current_user(request)
+    all_bots = [b for t in teams for b in _team_bot_view(t)]
+    data = {"ok": True, "authed": bool(s), "is_admin": bool(s and s.get("is_admin")),
+            "summary": _live_counts(all_bots), "guilds": []}
+    if s:
+        by_clan: Dict[str, dict] = {}
+        for t in teams:
+            cid = str(t.get("clan_id") or "")
+            if not _user_can_control(s, cid):
+                continue
+            g = by_clan.setdefault(cid, {"clan_id": cid, "region": t.get("region", "BD"), "bots": []})
+            g["bots"].extend(_team_bot_view(t))
+        for g in by_clan.values():
+            g["counts"] = _live_counts(g["bots"])
+            data["guilds"].append(g)
+    return aiohttp.web.json_response(data)
+
+
+async def _match_control(request, action: str):
+    s = _current_user(request)
+    if not s:
+        return aiohttp.web.json_response({"ok": False, "error": "Not logged in"}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    clan_id = str(body.get("clan_id") or body.get("guild_id") or "").strip()
+    if not clan_id:
+        return aiohttp.web.json_response({"ok": False, "error": "Guild / Clan ID is required"}, status=400)
+    if not _user_can_control(s, clan_id):
+        return aiohttp.web.json_response({"ok": False, "error": "Guild not found on your account"}, status=403)
+    teams = [t for t in load_all_team_files() if str(t.get("clan_id")) == clan_id]
+    if not teams:
+        msg = "No bots exist for this guild yet" + (" (still being created)" if bot_state.creating else "")
+        return aiohttp.web.json_response({"ok": False, "error": msg}, status=404)
+    if action == "start":
+        launched = resumed = 0
+        for t in teams:
+            l, r = _start_team_workers(t)
+            launched += l; resumed += r
+        bot_state.log(f"▶ START MATCH requested for guild {clan_id}: {launched} launched, {resumed} resumed", "info")
+        return aiohttp.web.json_response({"ok": True, "launched": launched, "resumed": resumed})
+    n = sum(_stop_team(t) for t in teams)
+    bot_state.log(f"■ STOP MATCH requested for guild {clan_id}: {n} bots paused", "info")
+    return aiohttp.web.json_response({"ok": True, "paused": n})
+
+
+async def api_match_start(request):
+    return await _match_control(request, "start")
+
+
+async def api_match_stop(request):
+    return await _match_control(request, "stop")
+
+
 def create_web_app() -> aiohttp.web.Application:
     app = aiohttp.web.Application()
 
@@ -3377,6 +3531,9 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_get("/api/user/squad_info", api_squad_info)
     app.router.add_get("/api/user/history", api_history)
     app.router.add_get("/api/notices", api_notices)
+    app.router.add_get("/api/live", api_live)
+    app.router.add_post("/api/user/match/start", api_match_start)
+    app.router.add_post("/api/user/match/stop", api_match_stop)
 
     # Admin APIs
     app.router.add_post("/api/admin/login", api_admin_login)

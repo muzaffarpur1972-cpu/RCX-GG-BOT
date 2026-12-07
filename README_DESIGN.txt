@@ -13,7 +13,7 @@ The admin UI calls existing RCX API routes for bot creation, account add/delete/
 Deployment notes:
 - Keep your Railway start command and environment configuration from the existing project.
 - ADMIN_PASSWORD (required): set a strong value in Railway Variables. There is no fallback; the app exits at startup if it is unset.
-- PORT is provided by Railway automatically; the web panel binds to it (defaults to 20000 locally).
+- PORT is provided by Railway automatically; the web panel binds to it (defaults to 20333 locally).
 - Start command: python main.py --autoload (skips the interactive terminal wizard and starts saved bots).
 - The bundled JSON runtime state files have been reset to empty structures to avoid distributing account/device/session data. Existing production data should be backed up separately before replacing files.
 - UI was syntax-checked as HTML/JavaScript text; test against your Railway environment before switching production traffic.
